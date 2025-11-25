@@ -1,0 +1,137 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  name          String
+  passwordHash  String
+  dateOfBirth   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  analyses      PostureAnalysis[]
+  progressNotes ProgressNote[]
+}
+
+model PostureAnalysis {
+  id              String   @id @default(uuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+
+  // Media
+  imageUrl        String?
+  videoUrl        String?
+  thumbnailUrl    String?
+
+  // Analysis results
+  overallScore    Int?     // 0-100 posture score
+  analysisData    String?  // JSON: pose landmarks, angles, measurements
+  muscleWeaknesses String? // JSON: identified weak muscle groups
+  postureIssues   String?  // JSON: list of posture issues found
+
+  // AI Analysis
+  aiAnalysis      String?  // Detailed AI-generated analysis text
+
+  // Visualization
+  annotatedImageUrl String? // Image with posture overlay
+
+  // Metadata
+  viewAngle       String   @default("front") // front, side, back
+  analysisType    String   @default("standing") // standing, sitting
+  status          String   @default("pending") // pending, processing, completed, failed
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  recommendations Recommendation[]
+}
+
+model Recommendation {
+  id              String   @id @default(uuid())
+  analysisId      String
+  analysis        PostureAnalysis @relation(fields: [analysisId], references: [id])
+
+  type            String   // exercise, stretch, awareness, lifestyle
+  title           String
+  description     String
+  muscleGroup     String   // which muscle this targets
+  priority        Int      @default(1) // 1 = highest priority
+
+  // Related content
+  exerciseId      String?
+  exercise        Exercise? @relation(fields: [exerciseId], references: [id])
+
+  createdAt       DateTime @default(now())
+}
+
+model Exercise {
+  id              String   @id @default(uuid())
+  name            String
+  description     String
+  muscleGroups    String   // JSON array of muscle groups targeted
+  difficulty      String   // beginner, intermediate, advanced
+  duration        String   // e.g., "30 seconds", "10 reps"
+
+  // Media
+  imageUrl        String?
+  videoUrl        String?
+
+  // Instructions
+  instructions    String   // JSON array of step-by-step instructions
+  tips            String?  // JSON array of tips
+  warnings        String?  // JSON array of cautions
+
+  // Categorization
+  category        String   // strengthening, stretching, mobility, posture
+  equipment       String?  // none, chair, wall, resistance band, etc.
+
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  recommendations Recommendation[]
+}
+
+model ProgressNote {
+  id              String   @id @default(uuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+
+  title           String
+  content         String
+  painLevel       Int?     // 0-10 scale
+  energyLevel     Int?     // 0-10 scale
+
+  createdAt       DateTime @default(now())
+}
+
+model EducationalContent {
+  id              String   @id @default(uuid())
+  title           String
+  slug            String   @unique
+  content         String   // Rich text content
+  summary         String
+
+  // Media
+  imageUrl        String?
+  videoUrl        String?
+
+  // Categorization
+  category        String   // body-awareness, muscle-education, posture-basics
+  muscleGroup     String?  // specific muscle group if applicable
+
+  // Metadata
+  readingTime     Int      @default(5) // minutes
+  order           Int      @default(0)
+  isPublished     Boolean  @default(true)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
