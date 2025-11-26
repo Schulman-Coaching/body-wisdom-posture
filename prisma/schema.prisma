@@ -11,13 +11,22 @@ model User {
   id            String   @id @default(uuid())
   email         String   @unique
   name          String
-  passwordHash  String
+  passwordHash  String?
+  phone         String?
   dateOfBirth   DateTime?
+  stripeCustomerId String?
+
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
   analyses      PostureAnalysis[]
   progressNotes ProgressNote[]
+
+  // Booking relations
+  classBookings       ClassBooking[]
+  privateBookings     PrivateSessionBooking[]
+  memberships         UserMembership[]
+  packages            UserPackage[]
 }
 
 model PostureAnalysis {
@@ -134,4 +143,283 @@ model EducationalContent {
 
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+}
+
+// ==========================================
+// BOOKING & TRAINING SYSTEM
+// ==========================================
+
+model Instructor {
+  id              String   @id @default(uuid())
+  email           String   @unique
+  name            String
+  bio             String?
+  photoUrl        String?
+  specialties     String?  // JSON array: ["balance", "strength", "posture"]
+
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  classes         Class[]
+  availability    InstructorAvailability[]
+  privateBookings PrivateSessionBooking[]
+}
+
+model InstructorAvailability {
+  id              String   @id @default(uuid())
+  instructorId    String
+  instructor      Instructor @relation(fields: [instructorId], references: [id], onDelete: Cascade)
+
+  dayOfWeek       Int      // 0=Sunday, 6=Saturday
+  startTime       String   // "09:00"
+  endTime         String   // "17:00"
+  isVirtual       Boolean  @default(true)
+  isInPerson      Boolean  @default(false)
+
+  createdAt       DateTime @default(now())
+}
+
+model Location {
+  id              String   @id @default(uuid())
+  name            String
+  address         String
+  city            String
+  state           String?
+  zipCode         String?
+
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+
+  classes         Class[]
+}
+
+model ClassType {
+  id              String   @id @default(uuid())
+  name            String   // "Balance Basics", "Strength & Stability"
+  slug            String   @unique
+  description     String
+  duration        Int      // minutes
+  maxParticipants Int      @default(20)
+
+  // Pricing
+  dropInPrice     Int      // cents (e.g., 2500 = $25.00)
+
+  // Categorization
+  level           String   @default("all") // beginner, intermediate, advanced, all
+  focus           String   // balance, strength, flexibility, posture
+
+  imageUrl        String?
+  isVirtual       Boolean  @default(true)
+  isInPerson      Boolean  @default(true)
+  isActive        Boolean  @default(true)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  classes         Class[]
+}
+
+model Class {
+  id              String   @id @default(uuid())
+  classTypeId     String
+  classType       ClassType @relation(fields: [classTypeId], references: [id])
+  instructorId    String
+  instructor      Instructor @relation(fields: [instructorId], references: [id])
+  locationId      String?
+  location        Location? @relation(fields: [locationId], references: [id])
+
+  // Schedule
+  startTime       DateTime
+  endTime         DateTime
+
+  // Details
+  isVirtual       Boolean  @default(true)
+  meetingUrl      String?  // Zoom link for virtual classes
+  maxParticipants Int?     // Override from ClassType if needed
+  notes           String?
+
+  // Status
+  status          String   @default("scheduled") // scheduled, cancelled, completed
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  bookings        ClassBooking[]
+}
+
+model ClassBooking {
+  id              String   @id @default(uuid())
+  classId         String
+  class           Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+
+  // Payment
+  paymentMethod   String   // "drop_in", "membership", "package"
+  membershipId    String?
+  membership      UserMembership? @relation(fields: [membershipId], references: [id])
+  packageId       String?
+  package         UserPackage? @relation(fields: [packageId], references: [id])
+  stripePaymentId String?
+  amountPaid      Int?     // cents
+
+  // Status
+  status          String   @default("confirmed") // confirmed, cancelled, no_show, attended
+  cancelledAt     DateTime?
+  attendedAt      DateTime?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model PrivateSessionBooking {
+  id              String   @id @default(uuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+  instructorId    String
+  instructor      Instructor @relation(fields: [instructorId], references: [id])
+
+  // Schedule
+  startTime       DateTime
+  endTime         DateTime
+  duration        Int      // minutes (30, 45, 60)
+
+  // Details
+  isVirtual       Boolean  @default(true)
+  meetingUrl      String?
+  locationId      String?
+  notes           String?  // Client notes/requests
+  instructorNotes String?  // Private instructor notes
+
+  // Payment
+  priceId         String?
+  price           PrivateSessionPrice? @relation(fields: [priceId], references: [id])
+  stripePaymentId String?
+  amountPaid      Int      // cents
+
+  // Status
+  status          String   @default("confirmed") // pending, confirmed, cancelled, completed
+  cancelledAt     DateTime?
+  completedAt     DateTime?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model PrivateSessionPrice {
+  id              String   @id @default(uuid())
+  name            String   // "30-min Virtual", "60-min In-Person"
+  duration        Int      // minutes
+  price           Int      // cents
+  isVirtual       Boolean
+  isInPerson      Boolean
+
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+
+  bookings        PrivateSessionBooking[]
+}
+
+// ==========================================
+// MEMBERSHIPS & PACKAGES
+// ==========================================
+
+model MembershipPlan {
+  id              String   @id @default(uuid())
+  name            String   // "Monthly Unlimited", "Annual Membership"
+  slug            String   @unique
+  description     String
+
+  // Pricing
+  price           Int      // cents per billing period
+  billingPeriod   String   // "month", "year"
+
+  // Benefits
+  classesPerMonth Int?     // null = unlimited
+  includesVirtual Boolean  @default(true)
+  includesInPerson Boolean @default(true)
+  privateSessionDiscount Int @default(0) // percentage discount
+
+  // Stripe
+  stripePriceId   String?
+
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  userMemberships UserMembership[]
+}
+
+model UserMembership {
+  id              String   @id @default(uuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+  planId          String
+  plan            MembershipPlan @relation(fields: [planId], references: [id])
+
+  // Stripe subscription
+  stripeSubscriptionId String?
+  stripeCustomerId     String?
+
+  // Status
+  status          String   @default("active") // active, paused, cancelled, expired
+  startDate       DateTime @default(now())
+  endDate         DateTime?
+  cancelledAt     DateTime?
+
+  // Usage tracking (for limited plans)
+  classesUsedThisMonth Int @default(0)
+  lastResetDate   DateTime @default(now())
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  classBookings   ClassBooking[]
+}
+
+model ClassPackage {
+  id              String   @id @default(uuid())
+  name            String   // "10-Class Pack", "5-Class Starter"
+  slug            String   @unique
+  description     String
+
+  // Package details
+  classCount      Int      // number of classes
+  price           Int      // cents
+  validityDays    Int      @default(90) // days until expiration
+
+  // What's included
+  includesVirtual Boolean  @default(true)
+  includesInPerson Boolean @default(true)
+
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  userPackages    UserPackage[]
+}
+
+model UserPackage {
+  id              String   @id @default(uuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+  packageId       String
+  package         ClassPackage @relation(fields: [packageId], references: [id])
+
+  // Stripe
+  stripePaymentId String?
+
+  // Usage
+  classesRemaining Int
+  purchasedAt     DateTime @default(now())
+  expiresAt       DateTime
+
+  // Status
+  status          String   @default("active") // active, expired, depleted
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  classBookings   ClassBooking[]
 }
