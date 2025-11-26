@@ -1,11 +1,13 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
-import { AnalysisResult, MuscleWeakness, PostureIssue } from '@/lib/postureAnalysis'
+import { useEffect, useRef, useState } from 'react'
+import { AnalysisResult, MuscleWeakness, PostureIssue, PoseLandmark } from '@/lib/postureAnalysis'
+import { drawPoseLandmarks } from '@/lib/poseDetector'
 
 interface PostureVisualizationProps {
   imageData: string
   analysisResult: AnalysisResult
+  landmarks?: PoseLandmark[] | null
 }
 
 // Muscle highlight regions (approximate positions on body silhouette)
@@ -21,8 +23,10 @@ const muscleRegions: Record<string, { x: number; y: number; width: number; heigh
 export default function PostureVisualization({
   imageData,
   analysisResult,
+  landmarks,
 }: PostureVisualizationProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [showSkeleton, setShowSkeleton] = useState(true)
 
   useEffect(() => {
     if (!canvasRef.current) return
@@ -39,6 +43,16 @@ export default function PostureVisualization({
 
       // Draw the original image
       ctx.drawImage(img, 0, 0)
+
+      // Draw pose landmarks if available and enabled
+      if (landmarks && showSkeleton) {
+        drawPoseLandmarks(ctx, landmarks, canvas.width, canvas.height, {
+          pointColor: '#00D4AA',
+          lineColor: 'rgba(0, 212, 170, 0.7)',
+          pointRadius: Math.max(4, canvas.width / 150),
+          lineWidth: Math.max(2, canvas.width / 300),
+        })
+      }
 
       // Draw muscle weakness overlays
       analysisResult.muscleWeaknesses.forEach((weakness) => {
@@ -76,7 +90,7 @@ export default function PostureVisualization({
       })
     }
     img.src = imageData
-  }, [imageData, analysisResult])
+  }, [imageData, analysisResult, landmarks, showSkeleton])
 
   return (
     <div className="relative">
@@ -85,8 +99,30 @@ export default function PostureVisualization({
         className="w-full h-auto rounded-2xl"
       />
 
+      {/* Skeleton Toggle */}
+      {landmarks && (
+        <div className="mt-3 flex justify-center">
+          <button
+            onClick={() => setShowSkeleton(!showSkeleton)}
+            className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+              showSkeleton
+                ? 'bg-teal-100 text-teal-700'
+                : 'bg-gray-100 text-gray-600'
+            }`}
+          >
+            {showSkeleton ? 'Hide' : 'Show'} Skeleton
+          </button>
+        </div>
+      )}
+
       {/* Legend */}
       <div className="mt-4 flex flex-wrap gap-4 justify-center">
+        {landmarks && showSkeleton && (
+          <div className="flex items-center gap-2">
+            <div className="w-4 h-4 rounded-full bg-teal-400" />
+            <span className="text-sm text-gray-600">Detected pose</span>
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <div className="w-4 h-4 rounded-full bg-red-400" />
           <span className="text-sm text-gray-600">Needs attention</span>

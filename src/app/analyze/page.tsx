@@ -1,58 +1,18 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { Camera, Upload, ArrowLeft, ArrowRight, RotateCcw } from 'lucide-react'
+import { Camera, Upload, ArrowRight, RotateCcw, AlertCircle } from 'lucide-react'
 import AccessibleButton from '@/components/AccessibleButton'
 import CameraCapture from '@/components/CameraCapture'
 import ImageUpload from '@/components/ImageUpload'
 import PostureVisualization, { AnalysisResults } from '@/components/PostureVisualization'
 import { getVoiceGuidance, VoiceGuidance } from '@/lib/speech'
 import { analyzePosture, AnalysisResult, PoseLandmark } from '@/lib/postureAnalysis'
+import { detectPoseFromDataURL, initializePoseDetector } from '@/lib/poseDetector'
 
 type ViewAngle = 'front' | 'side' | 'back'
 type CaptureMode = 'select' | 'camera' | 'upload'
-type Step = 'capture' | 'analyzing' | 'results'
-
-// Simulated pose detection (in production, would use MediaPipe)
-function simulatePoseDetection(): PoseLandmark[] {
-  // Generate landmarks with slight random variations to simulate real detection
-  const baseLandmarks: PoseLandmark[] = []
-
-  for (let i = 0; i < 33; i++) {
-    baseLandmarks.push({
-      x: 0.5 + (Math.random() - 0.5) * 0.1,
-      y: i * 0.03 + (Math.random() - 0.5) * 0.02,
-      z: 0,
-      visibility: 0.9 + Math.random() * 0.1,
-    })
-  }
-
-  // Set realistic positions for key landmarks
-  // Shoulders (11, 12)
-  baseLandmarks[11] = { x: 0.35, y: 0.22, z: 0, visibility: 0.95 }
-  baseLandmarks[12] = { x: 0.65 + Math.random() * 0.03, y: 0.22 + Math.random() * 0.02, z: 0, visibility: 0.95 }
-
-  // Ears (7, 8)
-  baseLandmarks[7] = { x: 0.42, y: 0.08, z: 0, visibility: 0.9 }
-  baseLandmarks[8] = { x: 0.58, y: 0.08, z: 0, visibility: 0.9 }
-
-  // Nose (0)
-  baseLandmarks[0] = { x: 0.5 + Math.random() * 0.05, y: 0.06, z: 0, visibility: 0.95 }
-
-  // Hips (23, 24)
-  baseLandmarks[23] = { x: 0.38, y: 0.48, z: 0, visibility: 0.9 }
-  baseLandmarks[24] = { x: 0.62 + Math.random() * 0.02, y: 0.48 + Math.random() * 0.02, z: 0, visibility: 0.9 }
-
-  // Knees (25, 26)
-  baseLandmarks[25] = { x: 0.40, y: 0.68, z: 0, visibility: 0.85 }
-  baseLandmarks[26] = { x: 0.60, y: 0.68, z: 0, visibility: 0.85 }
-
-  // Ankles (27, 28)
-  baseLandmarks[27] = { x: 0.42, y: 0.88, z: 0, visibility: 0.8 }
-  baseLandmarks[28] = { x: 0.58, y: 0.88, z: 0, visibility: 0.8 }
-
-  return baseLandmarks
-}
+type Step = 'capture' | 'analyzing' | 'results' | 'error'
 
 export default function AnalyzePage() {
   const [step, setStep] = useState<Step>('capture')
@@ -60,35 +20,63 @@ export default function AnalyzePage() {
   const [viewAngle, setViewAngle] = useState<ViewAngle>('front')
   const [capturedImage, setCapturedImage] = useState<string | null>(null)
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null)
+  const [detectedLandmarks, setDetectedLandmarks] = useState<PoseLandmark[] | null>(null)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [isModelLoading, setIsModelLoading] = useState(false)
 
   useEffect(() => {
     const voice = getVoiceGuidance()
     voice.speak(VoiceGuidance.messages.cameraInstructions)
+
+    // Pre-load the pose detection model
+    setIsModelLoading(true)
+    initializePoseDetector()
+      .then(() => setIsModelLoading(false))
+      .catch((err) => {
+        console.error('Failed to preload pose detector:', err)
+        setIsModelLoading(false)
+      })
   }, [])
 
   const handleCapture = async (imageData: string) => {
     setCapturedImage(imageData)
     setCaptureMode('select')
     setStep('analyzing')
+    setErrorMessage(null)
 
     const voice = getVoiceGuidance()
     voice.speak(VoiceGuidance.messages.analysisStarted)
 
-    // Simulate analysis delay
-    await new Promise((resolve) => setTimeout(resolve, 2000))
+    try {
+      // Perform real pose detection using MediaPipe
+      const landmarks = await detectPoseFromDataURL(imageData)
 
-    // Perform pose detection and analysis
-    const landmarks = simulatePoseDetection()
-    const result = analyzePosture(landmarks)
-    setAnalysisResult(result)
-    setStep('results')
+      if (!landmarks || landmarks.length === 0) {
+        setErrorMessage('Could not detect a person in the image. Please make sure your full body is visible and try again.')
+        voice.speak('Could not detect a person in the image. Please try again with your full body visible.')
+        setStep('error')
+        return
+      }
 
-    voice.speak(VoiceGuidance.messages.analysisComplete)
+      setDetectedLandmarks(landmarks)
+      const result = analyzePosture(landmarks)
+      setAnalysisResult(result)
+      setStep('results')
+
+      voice.speak(VoiceGuidance.messages.analysisComplete)
+    } catch (error) {
+      console.error('Pose detection error:', error)
+      setErrorMessage('An error occurred during analysis. Please try again.')
+      voice.speak('An error occurred during analysis. Please try again.')
+      setStep('error')
+    }
   }
 
   const startOver = () => {
     setCapturedImage(null)
     setAnalysisResult(null)
+    setDetectedLandmarks(null)
+    setErrorMessage(null)
     setStep('capture')
     setCaptureMode('select')
   }
@@ -104,7 +92,11 @@ export default function AnalyzePage() {
           {step === 'capture' && "Let's capture your posture to see what your body is telling you."}
           {step === 'analyzing' && "Analyzing your posture..."}
           {step === 'results' && "Here's what we found."}
+          {step === 'error' && "Something went wrong."}
         </p>
+        {isModelLoading && step === 'capture' && (
+          <p className="text-sm text-teal-600 mt-2">Loading pose detection model...</p>
+        )}
       </div>
 
       {/* Step: Capture */}
@@ -211,6 +203,52 @@ export default function AnalyzePage() {
         </div>
       )}
 
+      {/* Step: Error */}
+      {step === 'error' && (
+        <div className="bg-white rounded-3xl shadow-lg p-8 max-w-xl mx-auto text-center">
+          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-6">
+            <AlertCircle size={32} className="text-red-600" />
+          </div>
+          <h2 className="text-2xl font-bold text-gray-900 mb-4">
+            Detection Failed
+          </h2>
+          <p className="text-lg text-gray-600 mb-6">
+            {errorMessage || 'An error occurred during analysis.'}
+          </p>
+
+          {capturedImage && (
+            <div className="mb-6">
+              <img
+                src={capturedImage}
+                alt="Captured image"
+                className="w-48 h-auto mx-auto rounded-xl opacity-75"
+              />
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <p className="text-sm text-gray-500">Tips for better detection:</p>
+            <ul className="text-sm text-gray-600 text-left max-w-xs mx-auto space-y-1">
+              <li>• Stand 6-8 feet from the camera</li>
+              <li>• Ensure your full body is visible (head to feet)</li>
+              <li>• Use good lighting without harsh shadows</li>
+              <li>• Stand against a plain background</li>
+            </ul>
+          </div>
+
+          <div className="mt-8">
+            <AccessibleButton
+              variant="primary"
+              size="large"
+              icon={<RotateCcw size={24} />}
+              onClick={startOver}
+            >
+              Try Again
+            </AccessibleButton>
+          </div>
+        </div>
+      )}
+
       {/* Step: Results */}
       {step === 'results' && analysisResult && capturedImage && (
         <div className="space-y-8">
@@ -223,6 +261,7 @@ export default function AnalyzePage() {
               <PostureVisualization
                 imageData={capturedImage}
                 analysisResult={analysisResult}
+                landmarks={detectedLandmarks}
               />
             </div>
           </div>
