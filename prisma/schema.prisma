@@ -7,27 +7,522 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ==========================================
+// AUTHENTICATION & USERS (NextAuth.js)
+// ==========================================
+
+model Account {
+  id                String  @id @default(uuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
 model User {
-  id            String   @id @default(uuid())
-  email         String   @unique
-  name          String
+  id            String    @id @default(uuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  image         String?
   passwordHash  String?
   phone         String?
   dateOfBirth   DateTime?
   stripeCustomerId String?
 
+  // Role-based access
+  role          String    @default("user") // user, practitioner, org_admin, super_admin
+
+  // Organization (B2B)
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  // Practitioner specific
+  practitionerId String?   @unique
+  practitioner   Practitioner? @relation(fields: [practitionerId], references: [id])
+
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
+  // Auth relations
+  accounts      Account[]
+  sessions      Session[]
+
+  // Core relations
   analyses      PostureAnalysis[]
   progressNotes ProgressNote[]
+  assessments   ClinicalAssessment[]
+  outcomeReports OutcomeReport[]
 
   // Booking relations
   classBookings       ClassBooking[]
   privateBookings     PrivateSessionBooking[]
   memberships         UserMembership[]
   packages            UserPackage[]
+
+  // Analytics
+  analyticsEvents     AnalyticsEvent[]
+  engagementMetrics   UserEngagement[]
 }
+
+// ==========================================
+// B2B - ORGANIZATIONS
+// ==========================================
+
+model Organization {
+  id              String   @id @default(uuid())
+  name            String
+  slug            String   @unique
+  type            String   // employer, clinic, insurance, gym, healthcare_system
+
+  // Contact
+  email           String
+  phone           String?
+  website         String?
+
+  // Address
+  address         String?
+  city            String?
+  state           String?
+  zipCode         String?
+  country         String   @default("US")
+
+  // Billing
+  stripeCustomerId String?
+  billingEmail    String?
+
+  // Settings
+  logoUrl         String?
+  primaryColor    String?  // For white-labeling
+  secondaryColor  String?
+  customDomain    String?  // White-label domain
+
+  // Plan
+  plan            String   @default("starter") // starter, professional, enterprise
+  maxUsers        Int      @default(50)
+  maxPractitioners Int     @default(5)
+
+  // Features enabled
+  featuresEnabled String?  // JSON: enabled features list
+
+  // Status
+  status          String   @default("active") // active, suspended, cancelled
+  trialEndsAt     DateTime?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  users           User[]
+  practitioners   Practitioner[]
+  departments     Department[]
+  assessmentTemplates AssessmentTemplate[]
+  aggregateReports OrgAggregateReport[]
+  analyticsSnapshots OrgAnalyticsSnapshot[]
+}
+
+model Department {
+  id              String   @id @default(uuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  name            String
+  description     String?
+  managerEmail    String?
+
+  createdAt       DateTime @default(now())
+}
+
+// ==========================================
+// CLINICAL - PRACTITIONERS
+// ==========================================
+
+model Practitioner {
+  id              String   @id @default(uuid())
+  organizationId  String?
+  organization    Organization? @relation(fields: [organizationId], references: [id])
+
+  // Profile
+  email           String   @unique
+  name            String
+  title           String?  // PT, DPT, DC, etc.
+  credentials     String?  // JSON: licenses, certifications
+  bio             String?
+  photoUrl        String?
+  specialties     String?  // JSON array
+
+  // NPI & Licensing (for insurance billing)
+  npiNumber       String?
+  licenseNumber   String?
+  licenseState    String?
+
+  // Availability
+  isAcceptingPatients Boolean @default(true)
+
+  // Status
+  isActive        Boolean  @default(true)
+  verifiedAt      DateTime?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  user            User?
+  patients        PatientPractitioner[]
+  assessments     ClinicalAssessment[]
+  privateBookings PrivateSessionBooking[]
+  instructorProfile Instructor?
+}
+
+model PatientPractitioner {
+  id              String   @id @default(uuid())
+  patientId       String
+  practitionerId  String
+  practitioner    Practitioner @relation(fields: [practitionerId], references: [id], onDelete: Cascade)
+
+  // Relationship type
+  relationshipType String  @default("primary") // primary, consultant, referred
+
+  // Status
+  status          String   @default("active") // active, discharged, inactive
+  startDate       DateTime @default(now())
+  endDate         DateTime?
+
+  // Notes
+  notes           String?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+// ==========================================
+// CLINICAL ASSESSMENTS
+// ==========================================
+
+model AssessmentTemplate {
+  id              String   @id @default(uuid())
+  organizationId  String?
+  organization    Organization? @relation(fields: [organizationId], references: [id])
+
+  name            String
+  slug            String   @unique
+  description     String?
+  type            String   // initial, follow_up, discharge, screening
+
+  // Template structure
+  sections        String   // JSON: assessment sections and questions
+  scoringRules    String?  // JSON: how to calculate scores
+  normativeData   String?  // JSON: comparison benchmarks
+
+  // Settings
+  estimatedMinutes Int     @default(15)
+  isPublic        Boolean  @default(false)
+
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  assessments     ClinicalAssessment[]
+}
+
+model ClinicalAssessment {
+  id              String   @id @default(uuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+  practitionerId  String?
+  practitioner    Practitioner? @relation(fields: [practitionerId], references: [id])
+  templateId      String?
+  template        AssessmentTemplate? @relation(fields: [templateId], references: [id])
+
+  // Assessment type
+  type            String   // initial, follow_up, discharge, self_assessment
+
+  // Posture analysis link
+  postureAnalysisId String?
+  postureAnalysis PostureAnalysis? @relation(fields: [postureAnalysisId], references: [id])
+
+  // Responses & Results
+  responses       String   // JSON: all assessment responses
+  scores          String?  // JSON: calculated scores by section
+  overallScore    Int?     // 0-100 composite score
+
+  // Clinical findings
+  findings        String?  // JSON: identified issues
+  diagnoses       String?  // JSON: ICD-10 codes if applicable
+  goals           String?  // JSON: treatment goals
+
+  // Recommendations
+  recommendations String?  // JSON: recommended exercises, referrals
+  treatmentPlan   String?  // JSON: structured treatment plan
+
+  // Pain & Function scores
+  painScore       Int?     // 0-10 VAS
+  functionScore   Int?     // Standardized functional score
+
+  // Status
+  status          String   @default("in_progress") // in_progress, completed, reviewed
+  completedAt     DateTime?
+  reviewedAt      DateTime?
+  reviewedBy      String?
+
+  // Notes
+  clinicalNotes   String?
+  patientNotes    String?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  outcomeReports  OutcomeReport[]
+}
+
+// ==========================================
+// OUTCOME TRACKING
+// ==========================================
+
+model OutcomeReport {
+  id              String   @id @default(uuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+
+  // Report type
+  type            String   // weekly, monthly, quarterly, discharge
+  periodStart     DateTime
+  periodEnd       DateTime
+
+  // Linked assessments
+  assessmentIds   String   // JSON: array of assessment IDs included
+  baselineAssessmentId String?
+  baselineAssessment ClinicalAssessment? @relation(fields: [baselineAssessmentId], references: [id])
+
+  // Progress metrics
+  postureScoreChange Int?   // Points improved
+  painScoreChange    Int?   // Points reduced (negative is good)
+  functionScoreChange Int?  // Points improved
+
+  // Engagement metrics
+  sessionsCompleted  Int    @default(0)
+  exercisesCompleted Int    @default(0)
+  totalMinutesEngaged Int   @default(0)
+
+  // Analysis
+  summary         String?  // AI-generated summary
+  achievements    String?  // JSON: milestones reached
+  areasOfProgress String?  // JSON: what improved
+  areasOfConcern  String?  // JSON: what needs attention
+
+  // Recommendations
+  nextSteps       String?  // JSON: recommended next actions
+
+  // Export
+  pdfUrl          String?  // Generated PDF report
+
+  // Status
+  status          String   @default("draft") // draft, final, shared
+  sharedWith      String?  // JSON: who received this report
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+// ==========================================
+// B2B ANALYTICS & REPORTING
+// ==========================================
+
+model OrgAggregateReport {
+  id              String   @id @default(uuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // Report period
+  type            String   // monthly, quarterly, annual
+  periodStart     DateTime
+  periodEnd       DateTime
+
+  // User metrics
+  totalUsers      Int      @default(0)
+  activeUsers     Int      @default(0)
+  newUsers        Int      @default(0)
+
+  // Engagement metrics
+  totalSessions   Int      @default(0)
+  avgSessionDuration Float @default(0)
+  totalAnalyses   Int      @default(0)
+
+  // Health outcomes (aggregated, de-identified)
+  avgPostureScore Float?
+  avgPostureImprovement Float?
+  avgPainReduction Float?
+  usersWithImprovement Int  @default(0)
+
+  // Program participation
+  classesAttended Int      @default(0)
+  exercisesCompleted Int   @default(0)
+
+  // ROI metrics (for employers)
+  estimatedProductivityGain Float?
+  estimatedHealthcareSavings Float?
+
+  // Report data
+  chartData       String?  // JSON: data for visualizations
+  insights        String?  // JSON: AI-generated insights
+  recommendations String?  // JSON: recommendations for org
+
+  // Export
+  pdfUrl          String?
+
+  createdAt       DateTime @default(now())
+}
+
+model OrgAnalyticsSnapshot {
+  id              String   @id @default(uuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // Snapshot date
+  date            DateTime @default(now())
+
+  // Key metrics at this point in time
+  totalUsers      Int      @default(0)
+  activeUsersLast7Days Int @default(0)
+  activeUsersLast30Days Int @default(0)
+
+  // Engagement
+  dailyActiveUsers Int     @default(0)
+  avgSessionsPerUser Float @default(0)
+
+  // Health metrics
+  avgPostureScore Float?
+  usersAtRisk     Int      @default(0) // Users with concerning scores
+
+  // Stored as JSON for flexibility
+  additionalMetrics String? // JSON: any other metrics
+
+  createdAt       DateTime @default(now())
+}
+
+// ==========================================
+// PLATFORM ANALYTICS (for VC metrics)
+// ==========================================
+
+model AnalyticsEvent {
+  id              String   @id @default(uuid())
+  userId          String?
+  user            User?    @relation(fields: [userId], references: [id])
+
+  // Event details
+  eventType       String   // page_view, analysis_started, analysis_completed, class_booked, etc.
+  eventName       String
+  eventData       String?  // JSON: additional event data
+
+  // Context
+  page            String?
+  referrer        String?
+  userAgent       String?
+  ipAddress       String?
+
+  // Session
+  sessionId       String?
+
+  // Device
+  deviceType      String?  // mobile, tablet, desktop
+  platform        String?  // ios, android, web
+
+  // Organization context (for B2B)
+  organizationId  String?
+
+  createdAt       DateTime @default(now())
+}
+
+model UserEngagement {
+  id              String   @id @default(uuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+
+  // Date (one record per user per day)
+  date            DateTime
+
+  // Session metrics
+  sessionsCount   Int      @default(0)
+  totalDuration   Int      @default(0) // seconds
+
+  // Feature usage
+  analysesCount   Int      @default(0)
+  exercisesViewed Int      @default(0)
+  articlesRead    Int      @default(0)
+  classesAttended Int      @default(0)
+
+  // Streak tracking
+  currentStreak   Int      @default(0)
+  longestStreak   Int      @default(0)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([userId, date])
+}
+
+model PlatformMetrics {
+  id              String   @id @default(uuid())
+
+  // Date (one record per day)
+  date            DateTime @unique
+
+  // User metrics
+  totalUsers      Int      @default(0)
+  newUsers        Int      @default(0)
+  dailyActiveUsers Int     @default(0)
+  weeklyActiveUsers Int    @default(0)
+  monthlyActiveUsers Int   @default(0)
+
+  // Engagement
+  totalSessions   Int      @default(0)
+  avgSessionDuration Float @default(0)
+
+  // Feature usage
+  analysesCompleted Int    @default(0)
+  classesBooked   Int      @default(0)
+
+  // Revenue (for B2B)
+  mrr             Int      @default(0) // Monthly recurring revenue in cents
+  newMrr          Int      @default(0)
+  churnedMrr      Int      @default(0)
+
+  // Retention cohorts stored as JSON
+  retentionData   String?  // JSON: cohort retention data
+
+  createdAt       DateTime @default(now())
+}
+
+// ==========================================
+// POSTURE ANALYSIS (Enhanced)
+// ==========================================
 
 model PostureAnalysis {
   id              String   @id @default(uuid())
@@ -56,16 +551,21 @@ model PostureAnalysis {
   analysisType    String   @default("standing") // standing, sitting
   status          String   @default("pending") // pending, processing, completed, failed
 
+  // Source context
+  source          String   @default("self") // self, practitioner, screening
+  organizationId  String?  // If done through B2B
+
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
   recommendations Recommendation[]
+  assessments     ClinicalAssessment[]
 }
 
 model Recommendation {
   id              String   @id @default(uuid())
   analysisId      String
-  analysis        PostureAnalysis @relation(fields: [analysisId], references: [id])
+  analysis        PostureAnalysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
 
   type            String   // exercise, stretch, awareness, lifestyle
   title           String
@@ -157,13 +657,16 @@ model Instructor {
   photoUrl        String?
   specialties     String?  // JSON array: ["balance", "strength", "posture"]
 
+  // Link to practitioner if applicable
+  practitionerId  String?  @unique
+  practitioner    Practitioner? @relation(fields: [practitionerId], references: [id])
+
   isActive        Boolean  @default(true)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
   classes         Class[]
   availability    InstructorAvailability[]
-  privateBookings PrivateSessionBooking[]
 }
 
 model InstructorAvailability {
@@ -277,8 +780,8 @@ model PrivateSessionBooking {
   id              String   @id @default(uuid())
   userId          String
   user            User     @relation(fields: [userId], references: [id])
-  instructorId    String
-  instructor      Instructor @relation(fields: [instructorId], references: [id])
+  practitionerId  String?
+  practitioner    Practitioner? @relation(fields: [practitionerId], references: [id])
 
   // Schedule
   startTime       DateTime
@@ -290,7 +793,7 @@ model PrivateSessionBooking {
   meetingUrl      String?
   locationId      String?
   notes           String?  // Client notes/requests
-  instructorNotes String?  // Private instructor notes
+  practitionerNotes String?  // Private practitioner notes
 
   // Payment
   priceId         String?
@@ -422,4 +925,45 @@ model UserPackage {
   updatedAt       DateTime @updatedAt
 
   classBookings   ClassBooking[]
+}
+
+// ==========================================
+// WHITE-LABEL CONFIGURATION
+// ==========================================
+
+model WhiteLabelConfig {
+  id              String   @id @default(uuid())
+  organizationId  String   @unique
+
+  // Branding
+  appName         String   @default("Body Wisdom")
+  tagline         String?
+  logoUrl         String?
+  faviconUrl      String?
+
+  // Colors
+  primaryColor    String   @default("#0d9488")
+  secondaryColor  String   @default("#14b8a6")
+  accentColor     String?
+
+  // Custom domain
+  customDomain    String?  @unique
+  sslCertificate  String?
+
+  // Features to show/hide
+  showBranding    Boolean  @default(true)
+  showPricing     Boolean  @default(true)
+  showPublicContent Boolean @default(true)
+
+  // Custom content
+  welcomeMessage  String?
+  supportEmail    String?
+  supportPhone    String?
+
+  // Legal
+  termsUrl        String?
+  privacyUrl      String?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 }
